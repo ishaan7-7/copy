@@ -1,0 +1,658 @@
+PLANT KNOWLEDGE GRAPH AND TABLES - WHAT IS IN NEO4J, WHAT IS NOT, AND WHERE TO FIND IT
+Schema: cmegtmdev.manufacturing_coe   |   Graph: Neo4j (Aura)   |   Version: 2026-12-11
+======================================================================================================================
+
+PURPOSE
+  Questions are first answered by running Cypher, written by OpenAI, on the plant knowledge graph; the question and
+  the Neo4j JSON then go to Genie, which answers with SQL over the gold_g_* views. The graph is a skeleton: it knows
+  which things exist and how they are connected, not their facts. Part A says exactly what the graph holds and, for
+  every relationship, where the same link is in the tables. Part B lists everything that is not in the graph and where
+  it is. Part C explains how to turn graph keys into correct SQL. All counts, coverages, value lists and SQL in this
+  file were measured or run on a copy of the same data.
+
+HOW TO USE (check in this order)
+  1. The question asks for a value, measurement, date, status, quantity, result, limit or free text
+     -> never in the graph. Use B3 (views, time coverage, coded values).
+  2. The question goes from a serial to its bracket or pack container (or back) -> not in the graph. Use B1 and C3.
+     Serial -> housing container IS in the graph (HAS_HOUSING_FROM).
+  3. The question needs details of a change request, problem report, work center, hold, lab test, change notice,
+     deviation or item revision -> the graph has only key and name. Use B4.
+  4. The question asks what changed, or for a history of changes -> use B5.
+  5. The Cypher returned nothing for a key that should exist -> check the key format in C1.
+  6. The graph path between two things is missing, or facts are needed along the path -> use A2 (table
+     equivalent of each relationship) and C2 (verified joins).
+  7. A filter on a coded column (status, result, type ...) returned nothing -> use the exact values in B3.
+
+======================================================================================================================
+PART A - WHAT IS IN NEO4J
+======================================================================================================================
+
+A1. Nodes
+  All 32 node labels are in the graph with every node (the graph and the lakehouse node table gold_graph_nodes hold
+  the same rows). Every node has only these properties: key, name, category, ts_from, ts_to.
+
+  32 labels, 102,271 nodes:
+    Serial (85,152)              Container (8,537)            Defect (2,617)               Batch (1,992)
+    ProductionOrder (1,164)      WorkOrder (719)              Delivery (712)               ToolInstance (426)
+    NCR (186)                    LabTest (103)                Employee (96)                ItemRevision (90)
+    Material (58)                Hold (51)                    Asset (45)                   PM (42)
+    Characteristic (37)          Spec (35)                    ChangeNotice (35)            Resource (34)
+    Gauge (32)                   WorkCenter (20)              CAPA (20)                    Vendor (15)
+    Complaint (12)               ChangeRequest (10)           MeasurePoint (7)             EightD (7)
+    SCAR (5)                     Customer (4)                 Deviation (4)                ProblemReport (4)
+
+A2. Relationships and where the same link is in the tables
+  56 relationship types, 336,269 relationships (84.1% of the graph's 400,000 limit). Every relationship has only:
+  edge_id, step, ts_from, ts_to, qty. On PROCESSED_UNDER, step = the spec revision used; on PROCESSED_ON,
+  ts_from..ts_to = the time on the machine. 'Same link in tables' shows where SQL can get the same connection;
+  'coverage' is the measured share of the graph's links that the table route also finds. 'graph only' means no view in
+  this file holds that link.
+
+  (CAPA)-[:ACTION_FOR]->(EightD)  15
+      same link in tables: gold_g_quality_records CAPA rows (record_id, linked_records) [coverage 100%]
+  (CAPA)-[:ACTION_FOR]->(NCR)  4
+      same link in tables: gold_g_quality_records CAPA rows (record_id, linked_records) [coverage 100%]
+  (CAPA)-[:ACTION_FOR]->(SCAR)  1
+      same link in tables: gold_g_quality_records CAPA rows (record_id, linked_records) [coverage 100%]
+  (NCR)-[:AGAINST_SUPPLIER]->(Vendor)  7
+      same link in tables: gold_g_quality_records NCR rows (record_id, vendor) [coverage 100%]
+  (Employee)-[:CERTIFIED_FOR]->(Resource)  297
+      same link in tables: gold_g_employees (employee_key, certified_resources) [coverage 99.7%]
+  (Complaint)-[:CONCERNS_DELIVERY]->(Delivery)  31
+      same link in tables: graph only - no view in this file holds this link
+  (NCR)-[:CONCERNS_MATERIAL]->(Material)  195
+      same link in tables: gold_g_quality_records NCR rows (record_id, each value in the list material) [coverage
+        100%]
+  (Container)-[:CONSUMED]->(Batch)  56,652
+      same link in tables: gold_g_genealogy (container_name, batch_key) [coverage 100%]
+  (Container)-[:CONSUMED_CONTAINER]->(Container)  10,199
+      same link in tables: gold_g_genealogy (container_name, source_container) [coverage 100%]
+  (Asset)-[:COOLANT_FROM]->(Asset)  8
+      same link in tables: graph only - no view in this file holds this link
+  (Defect)-[:DEFECT_ON]->(Container)  2,617
+      same link in tables: gold_g_defects (defect_id, container_name) [coverage 100%]
+  (Defect)-[:DEFECT_ON_SERIAL]->(Serial)  422
+      same link in tables: gold_g_defects (defect_id, serial_number) [coverage 100%]
+  (Material)-[:DEFINED_BY]->(ItemRevision)  31
+      same link in tables: detail view gold_v_item_revision (erp_material_no, key), not in the Genie space [coverage
+        100%]
+  (Delivery)-[:DELIVERS_BATCH]->(Batch)  1,319
+      same link in tables: gold_g_deliveries (delivery, material|sap_batch) [coverage 100%]
+  (Defect)-[:DETECTED_AT]->(Resource)  2,617
+      same link in tables: gold_g_defects (defect_id, resource_name) [coverage 100%]
+  (Deviation)-[:DEVIATES_MATERIAL]->(Material)  5
+      same link in tables: detail view gold_v_deviation (key, sap_material), not in the Genie space [coverage 100%]
+  (Deviation)-[:DEVIATION_SUPPLIER]->(Vendor)  1
+      same link in tables: detail view gold_v_deviation (key, vendor_id), not in the Genie space [coverage 100%]
+  (Hold)-[:DOCUMENTED_IN]->(NCR)  51
+      same link in tables: detail view gold_v_hold (key, external_ref), not in the Genie space [coverage 100%]
+  (NCR)-[:ESCALATED_TO]->(SCAR)  5
+      same link in tables: gold_g_quality_records SCAR rows (linked_records = NCR id, record_id) [coverage 100%]
+  (LabTest)-[:EVIDENCE_FOR]->(EightD)  13
+      same link in tables: detail view gold_v_lab_test (key, linked_record), not in the Genie space [coverage 100%]
+  (LabTest)-[:EVIDENCE_FOR]->(NCR)  13
+      same link in tables: detail view gold_v_lab_test (key, linked_record), not in the Genie space [coverage 100%]
+  (ProductionOrder)-[:FOR_MATERIAL]->(Material)  1,164
+      same link in tables: gold_g_container_processing (production_order, product) [coverage 99.8%]
+  (Container)-[:FROM_ORDER]->(ProductionOrder)  8,537
+      same link in tables: gold_g_container_processing (container_name, production_order) [coverage 100%]
+  (WorkOrder)-[:FROM_PM]->(PM)  514
+      same link in tables: gold_g_work_orders (wonum, pmnum) [coverage 100%]
+  (ItemRevision)-[:HAS_CHARACTERISTIC]->(Characteristic)  37
+      same link in tables: gold_g_spec_limits (plm_item/plm_linked_revision, characteristic_ref), only characteristics
+        used by a spec [coverage 56.8%]
+  (Serial)-[:HAS_HOUSING_FROM]->(Container)  85,152
+      same link in tables: gold_g_serial_results (serial_number, housing_container) [coverage 100%]
+  (ChangeNotice)-[:HAS_SOLUTION_ITEM]->(ItemRevision)  12
+      same link in tables: gold_g_change_events ECN_EFFECTIVE rows (source_ref, entity_key) [coverage 100%]
+  (Hold)-[:HOLDS]->(Container)  51
+      same link in tables: detail view gold_v_hold (key, container_name), not in the Genie space [coverage 100%]
+  (ChangeRequest)-[:IMPACTS]->(ItemRevision)  12
+      same link in tables: graph only - no view in this file holds this link
+  (ChangeNotice)-[:IMPLEMENTS]->(ChangeRequest)  10
+      same link in tables: graph only - no view in this file holds this link
+  (ChangeRequest)-[:IMPLEMENTS]->(ProblemReport)  2
+      same link in tables: graph only - no view in this file holds this link
+  (Complaint)-[:INVESTIGATED_IN]->(EightD)  6
+      same link in tables: gold_g_quality_records Complaint rows (record_id, linked_records) [coverage 100%]
+  (NCR)-[:INVESTIGATED_IN]->(EightD)  9
+      same link in tables: gold_g_quality_records NCR rows (record_id, ids inside linked_records) [coverage 100%]
+  (NCR)-[:INVOLVES]->(Batch)  8
+      same link in tables: graph only - no view in this file holds this link
+  (NCR)-[:INVOLVES]->(Container)  729
+      same link in tables: graph only - no view in this file holds this link
+  (NCR)-[:INVOLVES]->(Delivery)  24
+      same link in tables: graph only - no view in this file holds this link
+  (NCR)-[:INVOLVES]->(Gauge)  1
+      same link in tables: graph only - no view in this file holds this link
+  (NCR)-[:INVOLVES]->(Resource)  1
+      same link in tables: graph only - no view in this file holds this link
+  (NCR)-[:INVOLVES]->(Serial)  27
+      same link in tables: graph only - no view in this file holds this link
+  (NCR)-[:INVOLVES]->(ToolInstance)  1
+      same link in tables: graph only - no view in this file holds this link
+  (NCR)-[:INVOLVES]->(WorkOrder)  2
+      same link in tables: graph only - no view in this file holds this link
+  (Resource)-[:IN_WORKCENTER]->(WorkCenter)  34
+      same link in tables: graph only - no view in this file holds this link
+  (SCAR)-[:ISSUED_TO]->(Vendor)  5
+      same link in tables: gold_g_quality_records SCAR rows (record_id, vendor) [coverage 100%]
+  (Container)-[:MACHINED_WITH]->(ToolInstance)  9,241
+      same link in tables: gold_g_container_processing JOIN gold_g_tool_life on resource_name with overlapping time
+        (started_at..finished_at vs mounted_date..removed_date) [coverage 100%]
+  (PM)-[:MAINTAINS]->(Asset)  42
+      same link in tables: gold_g_work_orders (pmnum, assetnum), only for PMs that produced work orders [coverage
+        100%]
+  (MeasurePoint)-[:MONITORS]->(Asset)  7
+      same link in tables: gold_g_measurements (pointnum, assetnum) [coverage 100%]
+  (ToolInstance)-[:MOUNTED_ON]->(Resource)  426
+      same link in tables: gold_g_tool_life (tool_instance_id, resource_name) [coverage 100%]
+  (NCR)-[:OCCURRED_ON]->(Resource)  194
+      same link in tables: gold_g_quality_records NCR rows (record_id, each value in the list resources) [coverage
+        100%]
+  (Batch)-[:OF_MATERIAL]->(Material)  1,992
+      same link in tables: gold_g_batches (batch_key, material) [coverage 100%]
+  (Container)-[:OF_PRODUCT]->(Material)  8,537
+      same link in tables: gold_g_container_processing (container_name, product) [coverage 100%]
+  (WorkOrder)-[:ON_ASSET]->(Asset)  719
+      same link in tables: gold_g_work_orders (wonum, assetnum) [coverage 100%]
+  (Asset)-[:PART_OF]->(Asset)  7
+      same link in tables: gold_g_work_orders (assetnum, parent_asset), only for assets with work orders [coverage
+        71.4%]
+  (Container)-[:PROCESSED_BY]->(Employee)  44,747
+      same link in tables: gold_g_container_processing (container_name, employee) [coverage 100%]
+  (Container)-[:PROCESSED_ON]->(Resource)  46,583
+      same link in tables: gold_g_container_processing (container_name, resource_name); secondary machines in
+        gold_g_process_data (container_name, resource_name) [coverage 100%]
+  (Container)-[:PROCESSED_UNDER]->(Spec)  44,747
+      same link in tables: gold_g_container_processing (container_name, step_name); spec_revision = the relationship's
+        step [coverage 100%]
+  (ProductionOrder)-[:PRODUCES]->(Batch)  1,164
+      same link in tables: gold_g_container_processing (production_order, product|output_batch) [coverage 99.8%]
+  (Complaint)-[:RAISED_BY]->(Customer)  12
+      same link in tables: gold_g_quality_records Complaint rows (record_id, customer_id) [coverage 100%]
+  (ProblemReport)-[:RAISED_FROM]->(Complaint)  2
+      same link in tables: detail view gold_v_problem_report (key, external_reference), not in the Genie space
+        [coverage 100%]
+  (ChangeNotice)-[:RELEASED]->(ItemRevision)  41
+      same link in tables: detail view gold_v_item_revision (released_by_change, key), not in the Genie space
+        [coverage 100%]
+  (Complaint)-[:REPORTS]->(Batch)  12
+      same link in tables: graph only - no view in this file holds this link
+  (Complaint)-[:REPORTS]->(Serial)  48
+      same link in tables: graph only - no view in this file holds this link
+  (Resource)-[:SAME_AS]->(Asset)  34
+      same link in tables: gold_g_work_orders / gold_g_measurements (mes_resource, assetnum), only machines with a
+        work order or reading [coverage 91.2%]
+  (SCAR)-[:SCAR_CONCERNS]->(Batch)  5
+      same link in tables: graph only - no view in this file holds this link
+  (Container)-[:SHIPPED_IN]->(Delivery)  5,186
+      same link in tables: pack containers: gold_g_serial_results (pack_container, delivery); disc containers (D330),
+        which ship without serials: gold_g_container_processing (product, output_batch) = gold_g_deliveries (material,
+        sap_batch) [coverage 100%]
+  (Spec)-[:SPEC_IMPLEMENTS]->(Characteristic)  21
+      same link in tables: gold_g_spec_limits (spec_name, characteristic_ref) [coverage 100%]
+  (Batch)-[:SUPPLIED_BY]->(Vendor)  828
+      same link in tables: gold_g_batches (batch_key, vendor) [coverage 100%]
+  (LabTest)-[:TESTED]->(Batch)  40
+      same link in tables: detail view gold_v_lab_test (key, sap_material|sample_ref where sample_source_type = 'SAP
+        Batch'), not in the Genie space [coverage 100%]
+  (LabTest)-[:TESTED]->(Container)  55
+      same link in tables: detail view gold_v_lab_test (key, sample_ref), not in the Genie space [coverage 100%]
+  (LabTest)-[:TESTED]->(Serial)  8
+      same link in tables: detail view gold_v_lab_test (key, sample_ref), not in the Genie space [coverage 100%]
+  (Delivery)-[:TO_CUSTOMER]->(Customer)  712
+      same link in tables: gold_g_deliveries (delivery, customer) [coverage 100%]
+  (Gauge)-[:USED_AT]->(Resource)  18
+      same link in tables: gold_g_calibrations (gauge_id, assigned_resource), only gauges with a calibration record
+        [coverage 83.3%]
+
+======================================================================================================================
+PART B - WHAT IS NOT IN NEO4J
+======================================================================================================================
+
+B1. Relationships that are not in the graph
+
+  (Serial)-[:HAS_BRACKET_FROM]->(Container)   85,152 links   -> cmegtmdev.manufacturing_coe.gold_g_serial_results.bracket_container
+  (Serial)-[:PACKED_IN]->(Container)   85,152 links   -> cmegtmdev.manufacturing_coe.gold_g_serial_results.pack_container
+
+  Any Cypher that uses them returns nothing, for example MATCH (s:Serial)-[:PACKED_IN]->(c:Container). Get the Serial
+  or Container keys from the graph, then use the SQL in C3.
+
+B2. Why these two are not in the graph and HAS_HOUSING_FROM is
+  The three serial-to-container links have 85,152 rows each. The graph database is limited to 400,000 relationships;
+  it holds 251,117 without them, so only one of the three fits. The choice was made on what each link opens up in the
+  graph:
+
+    Container family              Link               Steps Machines Measurements Defects Tool links NCR links Batch links
+    Housing (H57/H38)             HAS_HOUSING_FROM       5        6       26,856   1,359      7,436       442       3,676
+    Bracket (BRF/BRR)             HAS_BRACKET_FROM       2        3        4,350     359          0        62       1,450
+    Pack (FL57/FR57/RL38/RR38)    PACKED_IN              7        7            0     422          0       102      46,405
+
+  HAS_HOUSING_FROM is in the graph: housings are the machined parts. They carry almost all of the process
+  measurements, the most defects and NCR links, and all of the cutting-tool links of the three families, so the walk
+  serial -> housing -> machine / tool / operator / spec / NCR is where root-cause questions go and where graph
+  traversal saves the most SQL joins.
+  HAS_BRACKET_FROM is not: brackets go through only two short steps on two or three machines, with no tool links and
+  few measurements, defects and NCRs. After one lookup in gold_g_serial_results the rest is a single join, so the
+  graph adds little.
+  PACKED_IN is not: pack containers are assembly lots with no process measurements (assembly and test results are per
+  serial, already in gold_g_serial_results), and what a pack link is mostly used for - delivery, customer, ship date -
+  is already a column on each serial. Their many component-batch links stay reachable with one join (C3.4).
+
+B3. Facts: the views attached to the Genie space
+  Columns, grain, filter keys, time coverage and the exact values of coded columns. Use these values literally in
+  filters.
+
+  cmegtmdev.manufacturing_coe.gold_g_container_processing
+    grain:        one row per container x process step x machine
+    filter keys:  container_name, resource_name, step_name, production_order, product, employee
+    time:         started_at 2026-03-30 .. 2026-10-01; finished_at 2026-03-30 .. 2026-10-01
+    columns: container_name, product, product_description, production_order, output_batch, step_name, resource_name,
+                  spec_revision, started_at, finished_at, qty_in, qty_out, employee, shift
+    values of spec_revision: R1, R2, R3, R4, R5, R6
+    values of shift: A, B, C
+
+  cmegtmdev.manufacturing_coe.gold_g_process_data
+    grain:        one row per measured sample (container x step x parameter)
+    filter keys:  container_name, resource_name, step_name, data_point_name, product
+    time:         measured_at 2026-03-30 .. 2026-10-01
+    columns: container_name, product, step_name, spec_revision, resource_name, data_point_name, sample_no, value,
+                  unit, lower_limit, upper_limit, is_out_of_spec, measured_at, employee, is_daily_equipment_check
+    values of spec_revision: R1, R2, R3, R4, R5, R6
+    values of unit: %, bar, degC, g*cm, g/m2, mg, min, mm, sccm, um
+
+  cmegtmdev.manufacturing_coe.gold_g_defects
+    grain:        one row per defect record (container or serial level)
+    filter keys:  defect_id, container_name, serial_number, resource_name, production_order, defect_code
+    time:         detected_at 2026-03-30 .. 2026-10-01
+    columns: defect_id, detected_at, container_name, serial_number, product, production_order, step_name,
+                  resource_name, defect_code, defect_description, defect_category, qty, disposition, employee,
+                  comments
+    values of defect_code: ASM-PRS, ASM-TQ, BR-RUST, CLN-RES, CST-INC, DIM-BORE, DIM-POS, DSC-BAL, DSC-CTG, DSC-DTV,
+      DSC-RUN, DSC-THK, ECT-ADH, ECT-RUN, ECT-RUST, ECT-THK, EOL-DRAG, EOL-HPL, EOL-LPL, EOL-RBK, HDL-DMG, LBL-ERR,
+      LEAK-OTH, LEAK-POR, SRF-CHAT, THD-NOK, TOOL-BRK
+    values of defect_category: Assembly, Casting, Cleanliness, Coating, Corrosion, Dimensional, Function, Handling,
+      Leak, Machining, Packaging, Surface
+    values of disposition: Rework, Scrap
+
+  cmegtmdev.manufacturing_coe.gold_g_serial_results
+    grain:        one row per serial: assembly, end-of-line test, its containers, delivery
+    filter keys:  serial_number, housing_container, bracket_container, pack_container, delivery, customer, eol_resource
+    time:         assembled_at 2026-03-30 .. 2026-09-30; tested_at 2026-03-30 .. 2026-09-30; shipped_at 2026-04-01 .. 2026-09-30
+    columns: serial_number, product, pack_container, housing_container, bracket_container, production_order,
+                  assembled_at, tested_at, eol_resource, test_program_version, bleeder_spec_revision, press_force_kn,
+                  piston_depth_mm, bleeder_torque_nm, guide_bolt_torque1_nm, guide_bolt_torque2_nm, eol_hp_drop_bar,
+                  eol_lp_leak_sccm, drag_torque_nm, piston_rollback_mm, first_pass_result, fail_code, retest_result,
+                  final_status, delivery, customer, shipped_at
+    values of test_program_version: BTS-HP2 v4.2.1, BTS-HP2 v4.3.0
+    values of bleeder_spec_revision: R2, R3
+    values of first_pass_result: FAIL, PASS
+    values of fail_code: ASM-PRS, ASM-TQ, EOL-DRAG, EOL-HPL, EOL-LPL, EOL-RBK
+    values of retest_result: FAIL, N/A, PASS
+    values of final_status: Good, Scrapped
+
+  cmegtmdev.manufacturing_coe.gold_g_genealogy
+    grain:        one row per component issue into a container
+    filter keys:  container_name, batch_key, source_container, component_material, vendor
+    time:         issued_at 2026-03-30 .. 2026-10-01
+    columns: container_name, container_product, step_name, component_material, component_description, batch_key,
+                  sap_batch, vendor_lot, vendor, source_container, qty, issued_at
+
+  cmegtmdev.manufacturing_coe.gold_g_batches
+    grain:        one row per SAP batch
+    filter keys:  batch_key, material, vendor
+    time:         goods_receipt_date 2026-03-26 .. 2026-09-30
+    columns: batch_key, material, material_description, sap_batch, vendor, vendor_name, vendor_batch, manufactured_on,
+                  goods_receipt_date, restricted, origin, inspection_lot, lot_qty, usage_decision,
+                  usage_decision_date, ud_remark
+    values of usage_decision: A, A1, R
+
+  cmegtmdev.manufacturing_coe.gold_g_resource_status
+    grain:        one row per machine state interval
+    filter keys:  resource_name, status_code, maintenance_ref
+    time:         start_time 2026-03-28 .. 2026-10-03; end_time 2026-03-30 .. 2026-10-05
+    columns: resource_name, status_code, status_reason, start_time, end_time, duration_min, comments, maintenance_ref
+    values of status_code: Non-Scheduled, Scheduled Down, Unscheduled Down
+    values of status_reason: Axis servo alarm, Bath temperature alarm, Burner flame failure, Calibration, Chip
+      conveyor jam, Conveyor stop, Coolant low pressure, Fixture clamp fault, Fixture fault, Fixture seal worn,
+      Hydraulic pressure low, Light curtain fault, Master check failed, Nutrunner fault, PLC comms fault, PM - chuck
+      jaw replacement, Plant holiday, Pressure regulator fault, Preventive maintenance, Probe failure, Pump fault,
+      Rectifier fault, Scanner read fail, Sensor fault, Setup / changeover, Spindle alarm, Tool changer fault, Way
+      lube alarm, Weekend / holiday - no production, Zone temp low
+
+  cmegtmdev.manufacturing_coe.gold_g_tool_life
+    grain:        one row per cutting tool instance
+    filter keys:  tool_instance_id, resource_name
+    time:         mounted_date 2026-03-27 .. 2026-10-01; removed_date 2026-03-30 .. 2026-10-01
+    columns: tool_instance_id, resource_name, tool_pocket, tool_description, tool_material, mounted_date,
+                  removed_date, parts_produced, life_limit_qty, standard_life_qty, life_limit_deviates_from_standard,
+                  ran_beyond_standard_life, removal_reason, mounted_by
+    values of tool_pocket: T01, T05, T08, T12, T15, T21
+    values of removal_reason: (mounted), Breakage, Edge chipping, Insert chipped - early change, Life limit reached,
+      Quality - burr/finish, Quality - surface finish / bore OOT
+
+  cmegtmdev.manufacturing_coe.gold_g_work_orders
+    grain:        one row per maintenance work order
+    filter keys:  wonum, assetnum, mes_resource, pmnum
+    time:         reportdate 2026-03-24 .. 2026-10-01; actstart 2026-03-30 .. 2026-10-01; actfinish 2026-03-30 .. 2026-10-01
+    columns: wonum, assetnum, asset_description, parent_asset, mes_resource, worktype, description, status,
+                  reportdate, actstart, actfinish, pmnum, downtime_hours, problem, cause, remedy, reportedby, lead
+    values of worktype: CM, EM, PM
+    values of status: APPR, CAN, CLOSE, COMP, INPRG, WAPPR
+
+  cmegtmdev.manufacturing_coe.gold_g_wo_status
+    grain:        one row per work-order status change
+    filter keys:  wonum, assetnum
+    time:         changedate 2026-03-24 .. 2026-10-01
+    columns: wonum, assetnum, worktype, status, changedate, changeby, memo
+    values of worktype: CM, EM, PM
+    values of status: APPR, CAN, CLOSE, COMP, INPRG, WAPPR, WMATL, WSCH
+
+  cmegtmdev.manufacturing_coe.gold_g_measurements
+    grain:        one row per condition-monitoring reading
+    filter keys:  pointnum, assetnum, mes_resource, wonum
+    time:         measured_at 2026-03-30 .. 2026-09-30
+    columns: pointnum, assetnum, point_description, mes_resource, measured_at, value, lower_warning, upper_warning,
+                  lower_action, upper_action, inspector, wonum
+
+  cmegtmdev.manufacturing_coe.gold_g_calibrations
+    grain:        one row per gauge calibration
+    filter keys:  calibration_id, gauge_id, assigned_resource
+    time:         cal_date 2026-05-12 .. 2026-09-22; due_date 2026-05-18 .. 2026-09-27
+    columns: calibration_id, gauge_id, gauge_description, gauge_type, assigned_resource, cal_date, due_date,
+                  as_found_result, as_found_error_pct, days_overdue, adjusted, next_due_date, impact_assessment_ncr,
+                  performed_by
+    values of gauge_type: Air gauge, Caliper, Coating gauge, Fixture gauge, Hardness tester, Leak tester, Load cell,
+      Pressure transducer, Profilometer, Refractometer, Torque transducer
+    values of as_found_result: In Tolerance, Out of Tolerance
+    values of adjusted: N, Y
+
+  cmegtmdev.manufacturing_coe.gold_g_change_events
+    grain:        one row per change event across all systems
+    filter keys:  entity_ref, entity_label, entity_key, source_ref
+    time:         event_ts 2021-11-08 .. 2026-10-01
+    columns: event_ts, entity_ref, entity_label, entity_key, event_type, summary, source_system, source_ref
+    values of entity_label: Asset, Employee, ItemRevision, Material, PM, Resource, Role, Spec, ToolInstance
+    values of event_type: CALIBRATION_DUE, CALIBRATION_OK, CALIBRATION_OUT_OF_TOLERANCE, CONDITION_LIMIT_EXCEEDED,
+      DEVIATION_START, ECN_EFFECTIVE, EMPLOYEE_STARTED, LPA_NO, MES_CONFIG_CHANGE, PM_DEFINITION_CHANGED,
+      SOURCE_LIST_CHANGE, SPEC_REVISION_EFFECTIVE, TOOL_MOUNTED, UNSCHEDULED_DOWNTIME, WO_APPR, WO_CAN, WO_CLOSE,
+      WO_COMP, WO_INPRG, WO_WAPPR, WO_WMATL, WO_WSCH
+    values of source_system: CMMS, ERP, MES, PLM, QMS
+
+  cmegtmdev.manufacturing_coe.gold_g_quality_records
+    grain:        one row per NCR / complaint / 8D / CAPA / SCAR
+    filter keys:  record_type + record_id, material, vendor, customer_id
+    time:         opened_at 2026-03-31 .. 2026-09-30; closed_at 2026-04-07 .. 2026-10-16
+    columns: record_type, record_id, title, opened_at, closed_at, status, material, customer_id, vendor, defect_code,
+                  description, root_cause_text, linked_records, resources
+    values of record_type: 8D, CAPA, Complaint, NCR, SCAR
+    values of status: Closed, Completed - verify, D4 in progress, Open
+    values of defect_code: ASM-BOOT, ASM-PRS, ASM-TQ, BR-RUST, CST-INC, Chrome plating thickness low, DIM-BORE, DSC-
+      CTG, DSC-DTV, DSC-RUN, ECT-ADH, ECT-RUN, ECT-RUST, EOL-DRAG, EOL-HPL, EOL-LPL, Flash on sealing lip, HDL-DMG,
+      LEAK-POR, SRF-CHAT, Sand inclusions on machined datum, Zn-Ni coating thickness low
+
+  cmegtmdev.manufacturing_coe.gold_g_deliveries
+    grain:        one row per delivery item
+    filter keys:  delivery, customer, material, sap_batch
+    time:         planned_goods_issue 2026-04-01 .. 2026-09-30; actual_goods_issue 2026-04-01 .. 2026-09-30
+    columns: delivery, customer, customer_name, material, sap_batch, qty, planned_goods_issue, actual_goods_issue,
+                  days_late
+
+  cmegtmdev.manufacturing_coe.gold_g_spec_limits
+    grain:        one row per spec revision x parameter, with PLM limits
+    filter keys:  spec_name, characteristic_ref, plm_item
+    time:         effective_from 2021-11-08 .. 2026-09-16; effective_to 2025-02-10 .. 2026-09-16
+    columns: spec_name, spec_revision, effective_from, effective_to, data_point_name, mes_lower_limit, mes_target,
+                  mes_upper_limit, limit_action, characteristic_ref, plm_item, plm_characteristic,
+                  plm_linked_revision, plm_linked_lsl, plm_linked_usl, plm_latest_revision, plm_latest_effective,
+                  plm_latest_lsl, plm_latest_nominal, plm_latest_usl
+    values of spec_revision: R1, R2, R3, R4, R5, R6
+    values of limit_action: Hold, Reject (part NOK), Reject (serial NOK), Warning
+    values of plm_latest_revision: C, D
+
+  cmegtmdev.manufacturing_coe.gold_g_employees
+    grain:        one row per person
+    filter keys:  employee_key
+    time:         hire_date 2006-04-05 .. 2026-08-10
+    columns: employee_key, full_name, employee_number, role, shift, area, hire_date, agency_name, not_in_sap_hr,
+                  certified_resources, in_training_resources
+    values of role: Lab / Metrology Technician, MES Administrator, Machine Setter / Tool Setter, Maintenance
+      Technician, Manufacturing Engineer, Production Manager, Production Operator, Production Operator (agency temp),
+      Production Operator (floater), Production Supervisor, Quality Engineer, Quality Inspector, Quality Manager,
+      Shipping Coordinator
+    values of shift: A, B, C
+    values of area: ASM-1, ASM-2, CELL-BRK, CELL-H38, CELL-H57, DISC, ECOAT, Engineering, FLOAT, IT, Logistics,
+      Maintenance, Production, Quality, WASH
+
+  Notes on the views:
+    - In gold_g_process_data, rows with is_daily_equipment_check = true are machine checks, not product measurements.
+    - gold_g_quality_records.record_type values: 8D, CAPA, Complaint, NCR, SCAR. Its columns material, resources and
+      linked_records can hold several values separated by '; ' (for example '3000101; 1000101'). Never filter them
+      with = or IN; use exists(split(<column>, ';'), x -> trim(x) IN (<KEYS>)).
+    - Text columns (title, description, root_cause_text, comments, problem, cause, remedy, memo, notes) are human
+      statements, not verified facts.
+
+B4. Labels whose details are outside the Genie views
+  These views are keyed by the same key as the graph node, but they are NOT attached to the Genie space. Genie can
+  only query them if they are attached; otherwise say the details are not available in the space.
+
+  ChangeRequest (engineering change requests (ECR)) -> cmegtmdev.manufacturing_coe.gold_v_change_request   (graph key = column key)
+    columns: key, item_id, revision, object_name, reason, change_type, priority, status, requestor, analyst,
+    creation_date, decision_date, cost_estimate_usd, customer_approval_req
+    SQL:
+      SELECT key, item_id, revision, object_name, reason, change_type, priority, status, requestor, analyst, creation_date, decision_date, cost_estimate_usd, customer_approval_req
+      FROM cmegtmdev.manufacturing_coe.gold_v_change_request
+      WHERE key IN (<CHANGEREQUEST_KEYS>)
+
+  ProblemReport (problem reports (PR)) -> cmegtmdev.manufacturing_coe.gold_v_problem_report   (graph key = column key)
+    columns: key, item_id, revision, object_name, problem_source, customer, priority, status, requestor,
+    creation_date, external_reference
+    SQL:
+      SELECT key, item_id, revision, object_name, problem_source, customer, priority, status, requestor, creation_date, external_reference
+      FROM cmegtmdev.manufacturing_coe.gold_v_problem_report
+      WHERE key IN (<PROBLEMREPORT_KEYS>)
+
+  WorkCenter (SAP work centers) -> cmegtmdev.manufacturing_coe.gold_v_work_center   (graph key = column key)
+    columns: key, description, objid, cost_center, machines
+    SQL:
+      SELECT key, description, objid, cost_center, machines
+      FROM cmegtmdev.manufacturing_coe.gold_v_work_center
+      WHERE key IN (<WORKCENTER_KEYS>)
+
+  Hold (MES container holds) -> cmegtmdev.manufacturing_coe.gold_v_hold   (graph key = column key)
+    columns: key, hold_id, container_name, product, hold_reason, hold_date, release_date, qty_on_hold, hold_employee,
+    comments, external_ref
+    SQL:
+      SELECT key, hold_id, container_name, product, hold_reason, hold_date, release_date, qty_on_hold, hold_employee, comments, external_ref
+      FROM cmegtmdev.manufacturing_coe.gold_v_hold
+      WHERE key IN (<HOLD_KEYS>)
+
+  LabTest (laboratory tests) -> cmegtmdev.manufacturing_coe.gold_v_lab_test   (graph key = column key)
+    columns: key, lab_test_id, test_type, method, request_date, completed_date, technician, sample_source_type,
+    sample_ref, sap_material, characteristic, result_value, unit, specification, result, notes, linked_record
+    SQL:
+      SELECT key, lab_test_id, test_type, method, request_date, completed_date, technician, sample_source_type, sample_ref, sap_material, characteristic, result_value, unit, specification, result, notes, linked_record
+      FROM cmegtmdev.manufacturing_coe.gold_v_lab_test
+      WHERE key IN (<LABTEST_KEYS>)
+
+  ChangeNotice (engineering change notices (ECN), full details) -> cmegtmdev.manufacturing_coe.gold_v_change_notice   (graph key = column key)
+    columns: key, item_id, revision, object_name, status, analyst, creation_date, release_date, effectivity_date,
+    erp_change_number, erp_transfer_status, workflow_template
+    SQL:
+      SELECT key, item_id, revision, object_name, status, analyst, creation_date, release_date, effectivity_date, erp_change_number, erp_transfer_status, workflow_template
+      FROM cmegtmdev.manufacturing_coe.gold_v_change_notice
+      WHERE key IN (<CHANGENOTICE_KEYS>)
+
+  Deviation (approved deviations, full details) -> cmegtmdev.manufacturing_coe.gold_v_deviation   (graph key = column key)
+    columns: key, deviation_id, deviation_type, sap_material, vendor_id, characteristic, requirement,
+    deviating_condition, reason, start_date, end_date, qty_limit, customer_approval_required, customer_approval_ref,
+    approved_by, status, risk_assessment
+    SQL:
+      SELECT key, deviation_id, deviation_type, sap_material, vendor_id, characteristic, requirement, deviating_condition, reason, start_date, end_date, qty_limit, customer_approval_required, customer_approval_ref, approved_by, status, risk_assessment
+      FROM cmegtmdev.manufacturing_coe.gold_v_deviation
+      WHERE key IN (<DEVIATION_KEYS>)
+
+  ItemRevision (PLM item revisions, full details) -> cmegtmdev.manufacturing_coe.gold_v_item_revision   (graph key = column key)
+    columns: key, puid, item_id, item_revision_id, object_name, release_status, date_released, released_by_change,
+    effectivity_date, owning_user, material_spec, weight_kg, drawing_no, object_type, erp_material_no, project_id
+    SQL:
+      SELECT key, puid, item_id, item_revision_id, object_name, release_status, date_released, released_by_change, effectivity_date, owning_user, material_spec, weight_kg, drawing_no, object_type, erp_material_no, project_id
+      FROM cmegtmdev.manufacturing_coe.gold_v_item_revision
+      WHERE key IN (<ITEMREVISION_KEYS>)
+
+B5. Change history
+  cmegtmdev.manufacturing_coe.gold_g_change_events is a unified timeline of changes from MES, maintenance (CMMS), PLM,
+  QMS and ERP. Filter on entity_ref = '<Label>:<key>' (or entity_label + entity_key) and event_ts. For what changed
+  before a problem, look at the window and the 30-60 days before it.
+  entity_ref labels: Asset, Employee, ItemRevision, Material, PM, Resource, Role, Spec, ToolInstance
+  event_type values: CALIBRATION_DUE, CALIBRATION_OK, CALIBRATION_OUT_OF_TOLERANCE, CONDITION_LIMIT_EXCEEDED,
+  DEVIATION_START, ECN_EFFECTIVE, EMPLOYEE_STARTED, LPA_NO, MES_CONFIG_CHANGE, PM_DEFINITION_CHANGED,
+  SOURCE_LIST_CHANGE, SPEC_REVISION_EFFECTIVE, TOOL_MOUNTED, UNSCHEDULED_DOWNTIME, WO_<status>
+    SQL:
+      SELECT event_ts, entity_ref, event_type, summary, source_system, source_ref
+      FROM cmegtmdev.manufacturing_coe.gold_g_change_events
+      WHERE entity_ref IN (<'Label:key' LIST>) AND event_ts >= TIMESTAMP '<FROM>' - INTERVAL 30 DAYS
+        AND event_ts < TIMESTAMP '<TO>' + INTERVAL 1 DAY
+      ORDER BY event_ts
+
+======================================================================================================================
+PART C - CONNECTING GRAPH RESULTS TO THE TABLES
+======================================================================================================================
+
+C1. Key formats (graph key -> table column)
+  Batch            '<SAP material>|<SAP batch>' -> gold_g_batches.batch_key, gold_g_genealogy.batch_key;
+                   in gold_g_deliveries use material + sap_batch; in gold_g_container_processing product + output_batch
+  Employee         lower-case login -> gold_g_employees.employee_key and every employee column
+  Resource         machine name, upper case, letters-hyphen-digits (HMC04 is stored as HMC-04)
+                   -> resource_name, mes_resource, assigned_resource, eol_resource columns
+  ItemRevision     '<item_id>/<revision>' -> gold_v_item_revision.key; gold_g_spec_limits.plm_item + plm_*_revision
+  Spec             MES spec name = process step -> step_name columns, gold_g_spec_limits.spec_name
+  NCR, Complaint, EightD, CAPA, SCAR -> gold_g_quality_records.record_id (+ record_type)
+  Other labels     the source id as is (see the filter keys in B3)
+  Any label        gold_g_change_events.entity_ref = '<Label>:<key>'
+
+C2. Verified joins between views
+  'matched' = share of left rows that find a row on the right. 'many-to-many' joins multiply rows: aggregate each side
+  to the join key first, then join, or counts and sums will be inflated.
+
+  gold_g_process_data.container_name = gold_g_container_processing.container_name
+      many-to-many, 100% of left rows matched, 4.5 right rows per matched key
+  gold_g_defects.container_name = gold_g_container_processing.container_name
+      many-to-many, 100% of left rows matched, 4.7 right rows per matched key
+  gold_g_genealogy.container_name = gold_g_container_processing.container_name
+      many-to-many, 100% of left rows matched, 6.6 right rows per matched key; consumer container
+  gold_g_genealogy.source_container = gold_g_container_processing.container_name
+      many-to-many, 100% of left rows matched, 3.4 right rows per matched key; supplying container
+  gold_g_genealogy.batch_key = gold_g_batches.batch_key
+      many-to-one, 100% of left rows matched, 1.0 right rows per matched key
+  gold_g_serial_results.housing_container = gold_g_container_processing.container_name
+      many-to-many, 100% of left rows matched, 4.6 right rows per matched key
+  gold_g_serial_results.bracket_container = gold_g_container_processing.container_name
+      many-to-many, 100% of left rows matched, 2.0 right rows per matched key
+  gold_g_serial_results.pack_container = gold_g_container_processing.container_name
+      many-to-many, 100% of left rows matched, 7.0 right rows per matched key
+  gold_g_serial_results.pack_container = gold_g_genealogy.container_name
+      many-to-many, 100% of left rows matched, 16.0 right rows per matched key; components consumed at assembly
+  gold_g_serial_results.delivery = gold_g_deliveries.delivery
+      many-to-many, 100% of left rows matched, 1.9 right rows per matched key
+  gold_g_defects.serial_number = gold_g_serial_results.serial_number
+      one-to-one, 100% of left rows matched, 1.0 right rows per matched key
+  gold_g_deliveries.concat(material, '|', sap_batch) = gold_g_batches.batch_key
+      many-to-one, 100% of left rows matched, 1.0 right rows per matched key; delivered batch
+  gold_g_work_orders.mes_resource = gold_g_container_processing.resource_name
+      many-to-many, 98% of left rows matched, 1080.4 right rows per matched key
+  gold_g_resource_status.resource_name = gold_g_container_processing.resource_name
+      many-to-many, 98% of left rows matched, 1386.6 right rows per matched key
+  gold_g_wo_status.wonum = gold_g_work_orders.wonum
+      many-to-one, 100% of left rows matched, 1.0 right rows per matched key
+  gold_g_measurements.wonum = gold_g_work_orders.wonum
+      many-to-one, 100% of left rows matched, 1.0 right rows per matched key
+  gold_g_measurements.assetnum = gold_g_work_orders.assetnum
+      many-to-many, 93% of left rows matched, 119.8 right rows per matched key
+  gold_g_calibrations.assigned_resource = gold_g_container_processing.resource_name
+      many-to-many, 100% of left rows matched, 1184.9 right rows per matched key
+  gold_g_tool_life.resource_name = gold_g_container_processing.resource_name
+      many-to-many, 100% of left rows matched, 685.9 right rows per matched key; add time overlap: mounted_date <=
+      finished_at AND (removed_date IS NULL OR removed_date >= started_at)
+  gold_g_container_processing.employee = gold_g_employees.employee_key
+      many-to-one, 100% of left rows matched, 1.0 right rows per matched key
+  gold_g_container_processing.step_name = gold_g_spec_limits.spec_name
+      many-to-many, 72% of left rows matched, 2.8 right rows per matched key; only steps that have spec limits are in
+        gold_g_spec_limits
+  gold_g_container_processing.concat('Resource:', resource_name) = gold_g_change_events.entity_ref
+      many-to-many, 100% of left rows matched, 15.7 right rows per matched key; what changed on the machine
+  gold_genie_context_keys.key = any filter column, with context_id and label
+
+C3. SQL templates for links the graph does not have
+  Replace each <...> with a quoted, comma-separated key list. Every template was run on a copy of the data.
+
+  C3.1  Serials -> bracket and pack containers (not in the graph); housing is also here
+        When: The graph returned Serial keys (for example via Complaint REPORTS or NCR INVOLVES) and the question
+        needs the bracket or pack container. Housing can come from the graph (HAS_HOUSING_FROM) or from this query.
+        SQL:
+          SELECT serial_number, housing_container, bracket_container, pack_container, production_order, assembled_at, tested_at,
+                 final_status, delivery, customer
+          FROM cmegtmdev.manufacturing_coe.gold_g_serial_results
+          WHERE serial_number IN (<SERIAL_KEYS>)
+          ORDER BY serial_number
+
+  C3.2  Bracket or pack containers -> the serials built from or packed in them
+        When: The graph returned bracket (BRF/BRR) or pack (FL57/FR57/RL38/RR38) Container keys and the question asks
+        which serials came from them, how they tested, or where they went.
+        SQL:
+          SELECT serial_number, housing_container, bracket_container, pack_container, first_pass_result, fail_code, final_status,
+                 delivery, customer, shipped_at
+          FROM cmegtmdev.manufacturing_coe.gold_g_serial_results
+          WHERE bracket_container IN (<CONTAINER_KEYS>) OR pack_container IN (<CONTAINER_KEYS>)
+          ORDER BY serial_number
+          LIMIT 200
+
+  C3.3  Serials -> how their housing and bracket containers were processed
+        When: The question follows serials back to the machines, steps, operators or spec revisions that made their
+        parts. For the bracket side this is the only route.
+        SQL:
+          WITH parts AS (
+            SELECT serial_number, 'housing' AS role, housing_container AS container_name
+            FROM cmegtmdev.manufacturing_coe.gold_g_serial_results WHERE serial_number IN (<SERIAL_KEYS>)
+            UNION ALL
+            SELECT serial_number, 'bracket' AS role, bracket_container AS container_name
+            FROM cmegtmdev.manufacturing_coe.gold_g_serial_results WHERE serial_number IN (<SERIAL_KEYS>))
+          SELECT x.serial_number, x.role, x.container_name, p.step_name, p.resource_name, p.spec_revision, p.started_at,
+                 p.finished_at, p.employee
+          FROM parts x
+          JOIN cmegtmdev.manufacturing_coe.gold_g_container_processing p ON p.container_name = x.container_name
+          ORDER BY x.serial_number, x.role, p.started_at
+
+  C3.4  Serials -> component batches consumed by their pack (assembly) container
+        When: The question asks which purchased components (batches) went into a serial at assembly. PACKED_IN is not
+        in the graph, so go through the pack container.
+        SQL:
+          SELECT s.serial_number, s.pack_container, g.component_material, g.component_description, g.batch_key, g.vendor, g.vendor_lot,
+                 g.issued_at
+          FROM cmegtmdev.manufacturing_coe.gold_g_serial_results s
+          JOIN cmegtmdev.manufacturing_coe.gold_g_genealogy g ON g.container_name = s.pack_container
+          WHERE s.serial_number IN (<SERIAL_KEYS>) AND g.batch_key IS NOT NULL
+          ORDER BY s.serial_number, g.issued_at
+
+  C3.5  Batch -> consuming containers -> serials -> customers
+        When: The graph returned a Batch; the question asks which units or customers are affected.
+        SQL:
+          WITH consumers AS (
+            SELECT DISTINCT container_name FROM cmegtmdev.manufacturing_coe.gold_g_genealogy WHERE batch_key IN (<BATCH_KEYS>))
+          SELECT s.customer, s.delivery, count(DISTINCT s.serial_number) AS serials, min(s.shipped_at) AS first_shipped,
+                 max(s.shipped_at) AS last_shipped
+          FROM cmegtmdev.manufacturing_coe.gold_g_serial_results s
+          WHERE s.housing_container IN (SELECT container_name FROM consumers)
+             OR s.bracket_container IN (SELECT container_name FROM consumers)
+             OR s.pack_container IN (SELECT container_name FROM consumers)
+          GROUP BY s.customer, s.delivery
+          ORDER BY first_shipped
+
+======================================================================================================================
+PART D - LIMITS
+======================================================================================================================
+
+  Only the gold_g_* views (and the gold_v_* detail views, if attached to the space) are available. Never use any other
+  table in the schema. If a question needs data that is not listed here, say that it is not available instead of
+  guessing.
